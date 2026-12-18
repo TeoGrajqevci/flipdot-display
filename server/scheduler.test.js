@@ -112,3 +112,13 @@ test('a failing idle item is retried later instead of in a loop', () => {
   mock.timers.tick(10000)
   assert.equal(scheduler.current.label, 'Idle')
 })
+
+test('removing the file that plays goes back to the idle item; another file changes nothing', () => {
+  const { scheduler, sources } = setup()
+  scheduler.play(video('A', '1', { uploadId: 'a' }))
+  scheduler.removed('b')
+  assert.equal(scheduler.current.label, 'A')
+  scheduler.removed('a')
+  assert.equal(scheduler.current.label, 'Idle')
+  assert.equal(sources[1].stopped, true)
+})

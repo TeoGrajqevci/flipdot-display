@@ -81,7 +81,8 @@ async function probe(file) {
   return result
 }
 
-// What people sent, and the videos already converted to dots.
+// What people sent (kept on the disk, also after a restart), and the videos already
+// converted to dots (in memory).
 const MB = 1024 * 1024
 const cache = createVideoCache({ ffmpeg, maxBytes: config.uploads.cacheMB * MB, log })
 const uploads = createUploads({
@@ -92,15 +93,23 @@ const uploads = createUploads({
   onChange(item) {
     if (!uploads.get(item.id)) cache.forget(item.file)
     prepareVideos()
-    hub?.sendUploads(item.owner)
+    hub?.sendUploads(item.user)
   },
   log,
 })
 
-// Converts the videos people sent to the current format, before they are played.
+// Converts the videos people sent to the current format, before they are played: first
+// those of the people with a page open (the one who came last first, each list in its
+// order), then the others, used last first, while there is room.
 function prepareVideos() {
-  cache.prepare(uploads.all.filter((item) => item.kind === 'video')
-    .map(({ file, duration, label }) => ({ file, duration, label, ...size() })))
+  const users = hub?.users() ?? []
+  const rank = new Map(users.map((user, index) => [user, index]))
+  const order = (item) => rank.get(item.user) ?? Infinity
+  // Infinity - Infinity is NaN: both not connected, the one used last first. The sort
+  // is stable, so each person's files stay in their order.
+  const videos = uploads.all.filter((item) => item.kind === 'video')
+    .sort((a, b) => (order(a) - order(b)) || (order(a) === Infinity ? b.lastUsed - a.lastUsed : 0))
+  cache.prepare(videos.map(({ file, duration, label }) => ({ file, duration, label, ...size() })))
 }
 
 const makeItem = (fields) => ({ playedMs: 0, ...fields })
@@ -291,7 +300,9 @@ hub = createHub({
   checkPassword,
   getState,
   getFrame: () => output.frame,
-  getUploads: (ip) => uploads.listFor(ip),
+  getUploads: (user) => uploads.listFor(user),
+  // Somebody opened or closed a page: their videos come first.
+  onClients: () => prepareVideos(),
   log,
 })
 
@@ -322,6 +333,8 @@ server.listen(port, host, () => {
   player.setOptions({ threshold: options.threshold, paused: options.paused })
   output.start()
   scheduler.start()
+  // The videos sent before the server started: ready before anybody asks.
+  prepareVideos()
   const addresses = networkAddresses()
   log(`Flip-dot server ready${dev ? ' (development)' : ''}:`)
   log(`  This computer:  http://localhost:${port}`)

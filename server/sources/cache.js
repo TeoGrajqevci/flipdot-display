@@ -38,8 +38,11 @@ function createFrames(frameBytes) {
 export function createVideoCache({ ffmpeg, maxBytes, log = () => {}, start: startProcess = spawn }) {
   // key → { key, video, frames, estimate, done, child, users, lastUsed }
   const entries = new Map()
-  // The videos to have ready in the background: key → video.
+  // The videos to have ready in the background, the most wanted first: key → video.
   let wanted = new Map()
+  let rank = new Map()
+  // Videos that are not wanted come last (Infinity).
+  const rankOf = (key) => rank.get(key) ?? Infinity
   // Not converted in the background: they failed, or there is no room for them now.
   const failed = new Set()
   const noRoom = new Set()
@@ -60,14 +63,16 @@ export function createVideoCache({ ffmpeg, maxBytes, log = () => {}, start: star
     entry.child = undefined
   }
 
-  // Makes room for a video, removing those used longest ago. In the background, the
-  // other videos to have ready are not removed.
-  function makeRoom(bytes, background) {
+  // Makes room for a video (`key`), removing the videos wanted least, and among those
+  // the ones used longest ago. In the background, only videos wanted less than this one
+  // are removed, so the most wanted stay and nothing is converted twice in a loop.
+  function makeRoom(bytes, background, key) {
     let free = maxBytes
     for (const entry of entries.values()) free -= cost(entry)
     const removable = [...entries.values()]
-      .filter((entry) => !entry.users.size && !(background && wanted.has(entry.key)))
-      .sort((a, b) => a.lastUsed - b.lastUsed)
+      .filter((entry) => !entry.users.size && !(background && rankOf(entry.key) <= rankOf(key)))
+      // Infinity - Infinity is NaN: both not wanted, the one used longest ago first.
+      .sort((a, b) => (rankOf(b.key) - rankOf(a.key)) || (a.lastUsed - b.lastUsed))
     const removed = []
     while (free < bytes && removable.length) {
       const entry = removable.shift()
@@ -128,7 +133,7 @@ export function createVideoCache({ ffmpeg, maxBytes, log = () => {}, start: star
     if (closed || [...entries.values()].some((entry) => !entry.done)) return
     for (const [key, video] of wanted) {
       if (entries.has(key) || failed.has(key) || noRoom.has(key)) continue
-      if (makeRoom(estimate(video), true)) {
+      if (makeRoom(estimate(video), true, key)) {
         convert(key, video, true)
         return
       }
@@ -138,9 +143,10 @@ export function createVideoCache({ ffmpeg, maxBytes, log = () => {}, start: star
   }
 
   return {
-    // The videos to have ready: { file, width, height, duration, label }.
+    // The videos to have ready, the most wanted first: { file, width, height, duration, label }.
     prepare(videos) {
       wanted = new Map(videos.map((video) => [keyFor(video), video]).filter(([key]) => key))
+      rank = new Map([...wanted.keys()].map((key, index) => [key, index]))
       noRoom.clear()
       for (const entry of [...entries.values()]) {
         if (!entry.done && !entry.users.size && !wanted.has(entry.key)) drop(entry)
@@ -157,7 +163,7 @@ export function createVideoCache({ ffmpeg, maxBytes, log = () => {}, start: star
       const later = index > FPS
       let entry = entries.get(key)
       if (!entry) {
-        if (!makeRoom(estimate(video), false)) return
+        if (!makeRoom(estimate(video), false, key)) return
         entry = convert(key, video, later)
       }
       entry.lastUsed = ++clock

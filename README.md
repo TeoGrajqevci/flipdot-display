@@ -28,6 +28,8 @@ page, or choose one in the list on the right.
 | ------------------- | ----------------------------------------------------------------------------- |
 | **take control of display** | One page at a time. Not ticked: nothing you do changes the display; your file and the options below play on your screen only. Ticked: your file and your options are sent to the display, and what you drop or choose next replaces what plays. If somebody else ticks it, you lose control. |
 | **▷II**             | Pauses your screen; with control, pauses the display itself.                  |
+| **◁ ▷**             | The file before or after in **your files** (after the last, the first again). With control it plays on the display, otherwise on your screen. |
+| **your files**      | The files you sent, in your order. Click one to play it; **↑ ↓** (or drag it) to change the order; **×** to remove it. The black dot shows the one on the display. |
 | **invert**, **vertical flip**, **horizontal flip**, **threshold** | On at first; click to turn one off. With control they change the display. The flips only turn the panels (they hang upside down): the screen on the page stays the right way up. |
 | **format**          | The display's format (`layouts` in [display.config.js](display.config.js): 3 × 3 is 84 × 42 dots, 4 × 4 is 112 × 42). Without control it changes your screen only, to try your file; with control it switches the display, and every page follows. |
 | **flipdot effect**  | On: your screen shows the dots. Off: it shows the original picture of the file (yours, a library file, or one you sent; a file somebody else sent shows as flat dots, since it stays on the display computer). |
@@ -87,9 +89,12 @@ text("HELLO", width / 2, height / 2);
 
 ## Play a video
 
-Drop a video file on the page, or choose **choose a file…** in the list. To keep a
+Drop a video file on the page, or choose **upload a file…** in the list. To keep a
 video in the template, copy it into [video/](video/) on the display computer; it
 appears in the list of every page.
+
+You can drop several videos at once: the first one plays and all of them are sent to
+the display computer, which keeps them for you (see **Your files** below).
 
 MP4, MOV and WebM work. If a file cannot play, the page says so. Videos loop until
 someone sends something else, keep their proportions, and play without sound.
@@ -131,8 +136,7 @@ computer's name, such as `http://display-mac.local:5173`.
   `invert`) and the display size (`layout`) are set there too, by hand.
 - Sketches and videos in [src/skect/](src/skect/) and [video/](video/) appear in the
   list of every page; saved changes show up without restarting.
-- Uploaded files stay in the list of the computer that sent them, to switch between
-  them at once, until the server restarts (see `uploads` in display.config.js).
+- What you send is kept for you on the display computer: see **Your files** below.
 - Do not run the old ECAL server at the same time: only one program can use the USB
   adapters.
 
@@ -141,6 +145,25 @@ The terminal shows what the display computer sees for each USB adapter:
 you plug them in.
 
 Tests of the playback rules and the USB link: `npm test`.
+
+### Your files
+
+Everything you drop or upload is sent to the display computer, even without **take
+control of display** (sending does not change what the display shows). It keeps your
+files for you and lists them under **your files**, on your page only:
+
+- **Only you** see and play them. You are recognised by your browser (a random key it
+  keeps), not by your IP address, so you find your files again each time you open the
+  page with the same browser, also after the display computer restarted. Another
+  browser or a private window starts with an empty list.
+- **Instant:** the display computer converts your videos to dots in advance and keeps
+  them in memory (`cacheMB`), those of the people with the page open first.
+- **Order:** move a file with **↑ ↓**, or drag it. **◁ ▷** under the screen play the
+  file before or after.
+- **Remove** a file with **×**. If it is on the display, your next file plays instead
+  (this needs control).
+- When the disk is too full (`keepMB`, `keepFiles` in display.config.js), the files
+  played longest ago are removed, whoever sent them.
 
 ### Add panels
 

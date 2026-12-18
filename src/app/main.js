@@ -6,8 +6,11 @@
 // - ticked: the screen shows the display, live. What you drop or choose is sent to it,
 //   and the options change it. Ticking it sends your files and the options you were
 //   trying. If somebody else ticks it, you lose control.
-// You can drop several files: the first one plays and the others are sent meanwhile.
-// The display computer keeps them, so choosing another one in the list is instant.
+// You can drop several files: the first one plays and all are sent to the display
+// computer, with or without control. It keeps them for you (for this browser), also
+// after a restart: they are listed under "your files", in the order you choose, and
+// playing one of them is instant. Nobody else sees or plays them. ◁ ▷ play the one
+// before or after.
 import './style.css'
 import { DOT_COLUMNS, DOT_ROWS, DISPLAY_OFFLINE, DISPLAY_LAYOUTS, DISPLAY_LAYOUT, setDotGrid } from '../engine/display-config.js'
 import { sources as initialLibrary } from '../engine/source-catalog.js'
@@ -20,11 +23,14 @@ import { createLivePreview } from './live-preview.js'
 import { createServerLink } from './server-link.js'
 import { installDrop, isPlayable } from './drop.js'
 import { api, setClientId, uploadFile } from './api.js'
+import { ensureUser } from './user.js'
 
 const $ = (id) => document.getElementById(id)
 const signal = new AbortController().signal
 const on = (target, event, callback) => (typeof target === 'string' ? $(target) : target).addEventListener(event, callback, { signal })
 const CHOOSE_FILE = '__file'
+// Before anything is asked from the display computer: whose files are whose.
+ensureUser()
 // Sketches play on a canvas of this many pixels per dot, like on the display.
 const PIXELS_PER_DOT = 10
 
@@ -34,8 +40,8 @@ let library = initialLibrary
 // Files dropped or chosen on this page. `uploadId` is set once the display computer
 // has the file.
 const files = []
-// Every file this computer sent, as listed by the display computer, and those that are
-// not in `files` (the page was reloaded, or another tab sent them).
+// Every file you sent, as listed by the display computer (in your order), and those
+// that are not in `files` (the page was reloaded, or another tab sent them).
 let uploads = []
 let sentBefore = []
 let selected // The entry chosen last: a library item, or one of `files` or `sentBefore`.
@@ -233,7 +239,8 @@ async function playOnDisplay(entry) {
 }
 
 function enqueue(entry, { first = false } = {}) {
-  if (entry.uploadId || entry.uploading) return
+  if (entry.uploadId || entry.uploading || entry.removed) return
+  entry.error = undefined
   const index = uploadQueue.indexOf(entry)
   if (index >= 0) {
     if (!first) return
@@ -244,30 +251,42 @@ function enqueue(entry, { first = false } = {}) {
   void sendFiles()
 }
 
-// Sends the files one after the other. What plays meanwhile does not change, except
-// when the file chosen last has arrived.
+// Sends the files one after the other, with or without control: the display computer
+// keeps them for you. What plays meanwhile does not change, except when the file chosen
+// last has arrived.
 async function sendFiles() {
   if (uploading) return
   uploading = true
-  while (controlling && uploadQueue.length) {
+  while (uploadQueue.length) {
     const entry = uploadQueue.shift()
     const progress = (value) => {
+      entry.progress = value
       const others = uploadQueue.length ? ` (${uploadQueue.length} more)` : ''
       showMessage(`sending ${entry.label}… ${Math.round(value * 100)}%${others}`, { keep: true })
+      renderFileStatus(entry)
     }
     entry.uploading = true
+    entry.cancel = new AbortController()
+    renderPlaylist()
     try {
       progress(0)
-      const { id } = await uploadFile(entry.file, { onProgress: progress })
+      const { id } = await uploadFile(entry.file, { onProgress: progress, signal: entry.cancel.signal })
       entry.uploadId = id
+      // Removed while it was being sent.
+      if (entry.removed) void api('/api/uploads/remove', { body: { id } }).catch(() => {})
+      else showMessage(`${entry.label} is ready`)
       linkUploads()
-      showMessage(`${entry.label} is ready`)
     } catch (error) {
       if (wanted === entry) wanted = undefined
-      showMessage(`${entry.label}: ${error.message}`)
+      if (!entry.removed) {
+        entry.error = error.message
+        showMessage(`${entry.label}: ${error.message}`)
+      }
     } finally {
       entry.uploading = false
+      entry.cancel = undefined
     }
+    renderPlaylist()
     if (controlling && entry === wanted && entry.uploadId) void playOnDisplay(entry)
   }
   uploading = false
@@ -283,18 +302,123 @@ function linkUploads() {
     const same = uploads.find((item) => !taken.has(item.id) && item.label === entry.label && item.bytes === entry.file.size)
     if (!same) continue
     entry.uploadId = same.id
+    entry.listed = true
     taken.add(same.id)
   }
   sentBefore = uploads.filter((item) => !taken.has(item.id))
     .map((item) => sentBefore.find((entry) => entry.uploadId === item.id)
       ?? { id: `upload/${item.id}`, uploadId: item.id, type: item.type, label: item.label, url: item.url })
   renderSelect()
+  renderPlaylist()
+}
+
+// Your files, in your order: those the display computer keeps for you, then those
+// still being sent.
+function yourFiles() {
+  const listed = new Set(uploads.map((item) => item.id))
+  const linked = new Map(files.filter((entry) => entry.uploadId).map((entry) => [entry.uploadId, entry]))
+  const kept = uploads.map((item) => linked.get(item.id) ?? sentBefore.find((entry) => entry.uploadId === item.id)).filter(Boolean)
+  return [...kept, ...files.filter((entry) => !listed.has(entry.uploadId))]
+}
+
+// Only the files the display computer has can change place.
+function keptFiles() {
+  const listed = new Set(uploads.map((item) => item.id))
+  return yourFiles().filter((entry) => listed.has(entry.uploadId))
+}
+
+// Your files in a new order: shown at once, then saved on the display computer.
+function reorder(entries) {
+  const before = uploads
+  const ids = entries.map((entry) => entry.uploadId)
+  uploads = ids.map((id) => uploads.find((item) => item.id === id)).filter(Boolean)
+  linkUploads()
+  void api('/api/uploads/order', { body: { ids } }).catch((error) => {
+    showMessage(error.message)
+    uploads = before
+    linkUploads()
+  })
+}
+
+function moveEntry(entry, delta) {
+  const list = keptFiles()
+  const from = list.indexOf(entry)
+  const to = from + delta
+  if (from < 0 || to < 0 || to >= list.length) return
+  list.splice(from, 1)
+  list.splice(to, 0, entry)
+  reorder(list)
+}
+
+// Dragged onto another file of the list: before or after it.
+function placeEntry(entry, target, after) {
+  const list = keptFiles().filter((item) => item !== entry)
+  const index = list.indexOf(target)
+  if (index < 0) return
+  list.splice(index + (after ? 1 : 0), 0, entry)
+  reorder(list)
+}
+
+// Removes one of your files, here and on the display computer. When it plays on the
+// display, the display computer plays your next one instead.
+async function removeEntry(entry) {
+  const list = yourFiles()
+  const others = list.filter((item) => item !== entry)
+  const next = others.length ? others[Math.max(0, list.indexOf(entry)) % others.length] : undefined
+  if (entry.uploadId) {
+    try {
+      await api('/api/uploads/remove', { body: { id: entry.uploadId } })
+    } catch (error) {
+      // Already gone there: remove it here too.
+      if (error.status !== 404) {
+        showMessage(error.message)
+        return
+      }
+    }
+  }
+  forgetEntry(entry, next)
+  uploads = uploads.filter((item) => item.id !== entry.uploadId)
+  linkUploads()
+  showMessage(`${entry.label} removed`)
+}
+
+// A file of this page that you removed (here or in another tab): stop sending it, and
+// if it plays on your screen, play `next` instead (or show the display again).
+function forgetEntry(entry, next) {
+  if (selected === entry) selected = controlling ? undefined : next
+  if (local.requested === entry && !local.mirror) {
+    if (next && !controlling) openLocal(next)
+    else {
+      closeLocal()
+      local.queue.then(showLive)
+    }
+  }
+  entry.removed = true
+  entry.cancel?.abort()
+  if (wanted === entry) wanted = undefined
+  const queued = uploadQueue.indexOf(entry)
+  if (queued >= 0) uploadQueue.splice(queued, 1)
+  const index = files.indexOf(entry)
+  if (index >= 0) files.splice(index, 1)
+  sentBefore = sentBefore.filter((item) => item !== entry)
+  if (entry.file) local.queue.then(() => URL.revokeObjectURL(entry.url))
+}
+
+// ◁ ▷: the file before or after the one chosen last in your files (after the last,
+// the first again). With control it plays on the display, otherwise here.
+function step(direction) {
+  const list = yourFiles()
+  if (!list.length) return
+  const from = list.includes(selected) ? selected : list.find((entry) => entry.uploadId && entry.uploadId === state?.now?.uploadId)
+  const index = list.indexOf(from)
+  choose(index < 0 ? list.at(direction > 0 ? 0 : -1) : list[(index + direction + list.length) % list.length])
 }
 
 // A file or a library item was chosen: play it on the display, or here.
 function choose(entry) {
   selected = entry
   renderSelect()
+  renderPlaylist()
   void unlockSound()
   if (controlling) {
     closeLocal()
@@ -324,9 +448,10 @@ function addFiles(list) {
     return entry
   })
   linkUploads()
-  // The first one plays, the others are sent meanwhile.
+  // The first one plays (on the display with control, otherwise here). All are sent to
+  // the display computer, which keeps them for you.
   choose(entries[0])
-  if (controlling) for (const entry of entries) enqueue(entry)
+  for (const entry of entries) enqueue(entry)
 }
 
 // --- Rendering -------------------------------------------------------------------------------
@@ -341,7 +466,7 @@ function renderSelect() {
   const groups = [
     ['sketches', library.filter((item) => item.type === 'sketch')],
     ['videos', library.filter((item) => item.type === 'video')],
-    ['your files', [...files, ...sentBefore]],
+    ['your files', yourFiles()],
   ]
   for (const [label, items] of groups) {
     if (!items.length) continue
@@ -351,7 +476,81 @@ function renderSelect() {
     select.append(group)
   }
   select.append(new Option('upload a file…', CHOOSE_FILE))
-  select.value = selected && [...library, ...files, ...sentBefore].includes(selected) ? selected.id : ''
+  select.value = selected && [...library, ...yourFiles()].includes(selected) ? selected.id : ''
+}
+
+const ICONS = {
+  up: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 8 L6 4.5 L9.5 8" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>',
+  down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4 L6 7.5 L9.5 4" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>',
+  remove: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M3 3 L9 9 M9 3 L3 9" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>',
+}
+
+function fileStatus(entry) {
+  if (entry.error) return 'not sent'
+  if (entry.uploading) return `${Math.round((entry.progress ?? 0) * 100)}%`
+  return entry.uploadId ? '' : 'waiting'
+}
+
+// The progress of a file being sent, without drawing the whole list again.
+function renderFileStatus(entry) {
+  const row = [...$('playlist').children].find((item) => item.dataset.key === entry.id)
+  const status = row?.querySelector('.item-status')
+  if (status) status.textContent = fileStatus(entry)
+}
+
+// Your files, under the list: play one, move it, remove it. The dot is black while
+// it is on the display; the file chosen last is underlined.
+let dragging
+let playlistKey
+function renderPlaylist() {
+  const list = yourFiles()
+  const kept = keptFiles()
+  const onDisplay = state?.now?.uploadId
+  $('your-files').hidden = !list.length
+  $('previous').disabled = !list.length
+  $('next').disabled = !list.length
+  // Not while a file is dragged, and only when something changed: a click is not lost.
+  const key = JSON.stringify([list.map((entry) => [entry.id, entry.uploadId, entry.error, entry.uploading]), kept.length, onDisplay, selected?.id])
+  if (dragging || key === playlistKey) return
+  playlistKey = key
+  $('playlist').replaceChildren(...list.map((entry) => {
+    const row = document.createElement('li')
+    row.dataset.key = entry.id
+    const index = kept.indexOf(entry)
+    row.draggable = index >= 0 && kept.length > 1
+    row.classList.toggle('on-display', Boolean(entry.uploadId) && entry.uploadId === onDisplay)
+    if (entry === selected) row.setAttribute('aria-current', 'true')
+    const dot = document.createElement('span')
+    dot.className = 'dot'
+    dot.setAttribute('aria-hidden', 'true')
+    const play = document.createElement('button')
+    play.type = 'button'
+    play.className = 'item-play'
+    play.textContent = entry.label
+    play.title = entry.label
+    const status = document.createElement('span')
+    status.className = 'item-status'
+    status.textContent = fileStatus(entry)
+    if (entry.error) status.title = entry.error
+    const icon = (action, label, disabled = false) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'icon'
+      button.dataset.action = action
+      button.setAttribute('aria-label', `${label} ${entry.label}`)
+      button.title = label
+      button.disabled = disabled
+      button.innerHTML = ICONS[action]
+      return button
+    }
+    row.append(
+      dot, play, status,
+      icon('up', 'Move up', index <= 0),
+      icon('down', 'Move down', index < 0 || index === kept.length - 1),
+      icon('remove', 'Remove'),
+    )
+    return row
+  }))
 }
 
 // Online: the flip-dot itself is plugged into the display computer (at least one of
@@ -547,7 +746,6 @@ function onControl({ yours, by }) {
     closeLocal()
   } else if (!controlling && had) {
     wanted = undefined
-    uploadQueue.length = 0
     // Keep the display's options as yours, so nothing jumps.
     if (state?.options) {
       const { flipH, flipV, invert, threshold } = state.options
@@ -585,7 +783,18 @@ link = createServerLink({
       location.reload()
       return
     }
+    const before = state?.now?.uploadId
     state = next
+    // Another of your files went on the display (your next one after a removal, or
+    // from another tab): it is the one chosen, unless you wait for one being sent.
+    const now = state.now?.uploadId
+    if (controlling && now && now !== before && !(wanted && !wanted.uploadId)) {
+      const entry = yourFiles().find((item) => item.uploadId === now)
+      if (entry && entry !== selected) {
+        selected = entry
+        renderSelect()
+      }
+    }
     applyGrid()
     syncMirror()
     followPause()
@@ -593,6 +802,7 @@ link = createServerLink({
     renderStatus(true)
     renderOptions()
     renderPlayPause()
+    renderPlaylist()
   },
   onFrame(packed) {
     // Without a file of yours: the display live, cropped if you look at another format.
@@ -601,9 +811,12 @@ link = createServerLink({
   },
   onUploads({ items }) {
     uploads = items
-    // Removed there (too many files, or the server started again).
-    for (const entry of files) {
-      if (entry.uploadId && !uploads.some((item) => item.id === entry.uploadId)) entry.uploadId = undefined
+    // Removed there (from another tab, or to make room): removed here too. A file just
+    // sent may not be in this list yet: only those listed before are removed.
+    for (const entry of [...files]) {
+      if (!entry.uploadId) continue
+      if (uploads.some((item) => item.id === entry.uploadId)) entry.listed = true
+      else if (entry.listed) forgetEntry(entry)
     }
     linkUploads()
     syncMirror()
@@ -642,6 +855,70 @@ on('file-input', 'change', () => {
 })
 
 on('format-select', 'change', () => chooseFormat(Number($('format-select').value)))
+
+on('previous', 'click', () => step(-1))
+on('next', 'click', () => step(1))
+
+const entryFor = (row) => row && yourFiles().find((entry) => entry.id === row.dataset.key)
+on('playlist', 'click', (event) => {
+  const button = event.target.closest('button')
+  const entry = entryFor(button?.closest('li'))
+  if (!entry) return
+  const action = button.dataset.action
+  if (!action) choose(entry)
+  else if (action === 'remove') void removeEntry(entry)
+  else moveEntry(entry, action === 'up' ? -1 : 1)
+  // From the keyboard: stay on the same button of the file that moved.
+  if (event.detail === 0 && (action === 'up' || action === 'down')) {
+    const row = [...$('playlist').children].find((item) => item.dataset.key === entry.id)
+    const again = row?.querySelector(`[data-action="${action}"]`)
+    ;(again && !again.disabled ? again : row?.querySelector('.item-play'))?.focus()
+  }
+})
+
+// Drag a file of the list to move it (the files on their way are not moved).
+function dropMark() {
+  return $('playlist').querySelector('.drop-before, .drop-after')
+}
+function endDrag() {
+  dropMark()?.classList.remove('drop-before', 'drop-after')
+  dragging = undefined
+  playlistKey = undefined
+  renderPlaylist()
+}
+on('playlist', 'dragstart', (event) => {
+  const row = event.target.closest?.('li')
+  const entry = entryFor(row)
+  if (!entry) return
+  dragging = entry
+  row.classList.add('dragging')
+  event.dataTransfer.effectAllowed = 'move'
+  // Firefox only starts a drag with some data.
+  event.dataTransfer.setData('text/plain', entry.label)
+})
+on('playlist', 'dragover', (event) => {
+  if (!dragging) return
+  const row = event.target.closest?.('li[draggable="true"]')
+  if (!row) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+  const box = row.getBoundingClientRect()
+  const mark = event.clientY > box.top + box.height / 2 ? 'drop-after' : 'drop-before'
+  if (row.classList.contains(mark)) return
+  dropMark()?.classList.remove('drop-before', 'drop-after')
+  row.classList.add(mark)
+})
+on('playlist', 'drop', (event) => {
+  if (!dragging) return
+  event.preventDefault()
+  const row = dropMark()
+  const entry = dragging
+  const target = entryFor(row)
+  const after = Boolean(row?.classList.contains('drop-after'))
+  endDrag()
+  if (target && target !== entry) placeEntry(entry, target, after)
+})
+on('playlist', 'dragend', () => { if (dragging) endDrag() })
 
 on('opt-control', 'change', () => {
   const take = $('opt-control').checked
@@ -740,6 +1017,7 @@ on(document, 'visibilitychange', updateSound)
 
 sizeScreen()
 renderSelect()
+renderPlaylist()
 renderStatus(false)
 renderOptions()
 renderPlayPause()
