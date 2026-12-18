@@ -121,6 +121,13 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
       finish(current, 'stopped')
     },
 
+    // Its sender removed the file that plays: back to the idle item.
+    removed(uploadId) {
+      if (!current || current.item.uploadId !== uploadId) return
+      log(`Stopped "${current.item.label}": its file was removed`)
+      finish(current, 'stopped')
+    },
+
     // Starts the current item again, for example with a new display size.
     restart() {
       if (!current) {

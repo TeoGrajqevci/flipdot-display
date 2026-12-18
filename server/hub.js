@@ -16,6 +16,15 @@ export function normalizeIp(address = '') {
   return address
 }
 
+// Each browser keeps a random key in a cookie (set by the page, see src/app/user.js):
+// it says whose files are whose, even when the computer's IP address changes. Without
+// it (cookies turned off), the IP address stands in.
+const USER_COOKIE = /(?:^|;\s*)flipdot-user=([a-f0-9]{32})(?:;|$)/
+export function userFrom(req, ip) {
+  const match = USER_COOKIE.exec(String(req.headers.cookie ?? ''))
+  return match ? match[1] : `ip:${ip}`
+}
+
 // The display computer itself: loopback, or one of its own network addresses.
 export function isLocalAddress(ip) {
   if (ip.startsWith('127.')) return true
@@ -34,7 +43,7 @@ function cleanKey(message) {
   return kind && key ? { kind, key, code, keyCode } : undefined
 }
 
-export function createHub({ httpServer, player, checkPassword, getState, getFrame, getUploads = () => [], log }) {
+export function createHub({ httpServer, player, checkPassword, getState, getFrame, getUploads = () => [], onClients = () => {}, log }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 })
   const clients = new Set()
   let stateTimer
@@ -78,7 +87,7 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
     }
     const client = {
       // The id also proves which page an upload comes from, so it is hard to guess.
-      ws, ip, local, id: crypto.randomBytes(16).toString('hex'), admin: local,
+      ws, ip, local, id: crypto.randomBytes(16).toString('hex'), admin: local, user: userFrom(req, ip),
       connectedAt: Date.now(), alive: true,
     }
     clients.add(client)
@@ -91,6 +100,7 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
         log(`${ip} left: nobody controls the display`)
       }
       scheduleState()
+      onClients()
     })
     ws.on('message', (data, isBinary) => {
       if (isBinary) return
@@ -125,12 +135,13 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
       }
     })
     sendJson(client, { type: 'welcome', you: { id: client.id, ip, admin: client.admin, local } })
-    sendJson(client, { type: 'uploads', items: getUploads(ip) })
+    sendJson(client, { type: 'uploads', items: getUploads(client.user) })
     sendJson(client, { type: 'state', state: getState() })
     const current = frameMessage(getFrame())
     if (current) sendFrame(client, current)
     log(`Page opened from ${ip}`)
     scheduleState()
+    onClients()
   }
 
   function setControl(client, take, ifFree) {
@@ -188,6 +199,11 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
 
   return {
     connections,
+    // The people with a page open (their user keys), the one who came last first.
+    users() {
+      const sorted = [...clients].sort((a, b) => b.connectedAt - a.connectedAt)
+      return [...new Set(sorted.map((client) => client.user))]
+    },
     hasControl: (id) => typeof id === 'string' && Boolean(controller) && controller.id === id,
     get control() { return controller ? { ip: controller.ip } : null },
     scheduleState,
@@ -200,10 +216,10 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
     notify(ip, level, message) {
       for (const client of clients) if (client.ip === ip) sendJson(client, { type: 'notice', level, message })
     },
-    // The files sent from one computer changed: only its pages list them.
-    sendUploads(ip) {
-      const items = getUploads(ip)
-      for (const client of clients) if (client.ip === ip) sendJson(client, { type: 'uploads', items })
+    // The files of one person changed: only their pages list them.
+    sendUploads(user) {
+      const items = getUploads(user)
+      for (const client of clients) if (client.user === user) sendJson(client, { type: 'uploads', items })
     },
     broadcast(message) {
       const text = JSON.stringify(message)

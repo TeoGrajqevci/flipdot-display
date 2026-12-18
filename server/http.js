@@ -6,7 +6,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { UserError } from './scheduler.js'
 import { VIDEO_EXTENSIONS, SKETCH_EXTENSIONS } from './library.js'
-import { normalizeIp, isLocalAddress } from './hub.js'
+import { normalizeIp, isLocalAddress, userFrom } from './hub.js'
 
 export const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -30,6 +30,7 @@ export const MIME = {
 
 const MAX_JSON_BYTES = 16 * 1024
 const MAX_UPLOADS_AT_ONCE = 4
+const MAX_LIST = 1000
 
 export function sendJson(res, status, body) {
   const text = JSON.stringify(body)
@@ -119,6 +120,8 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
     return {
       ip,
       local,
+      // Whose files these are: the key of this browser (see userFrom in hub.js).
+      user: userFrom(req, ip),
       admin: local || checkPassword(req.headers['x-flipdot-admin']),
       // The page sends its id: it must be the page that has taken control of the display.
       control: hasControl(req.headers['x-flipdot-client']),
@@ -129,7 +132,8 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
     if (!who.control) throw new UserError('Tick “take control of display” first.', 403)
   }
 
-  // Receives a file and keeps it; POST /api/play then plays it.
+  // Receives a file and keeps it for its sender, at the end of their list; POST
+  // /api/play then plays it. Sending does not change the display: no control needed.
   async function upload(req, res, url, who) {
     if (req.headers['content-type'] !== 'application/octet-stream') throw new UserError('Expected a file.', 415)
     const filename = cleanFilename(url.searchParams.get('filename'))
@@ -178,7 +182,7 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
           throw new UserError('This sketch needs a setup() or draw() function.')
         }
       }
-      uploads.add({ id, kind, label: filename, file, owner: who.ip, bytes: fs.statSync(file).size, duration })
+      uploads.add({ id, kind, label: filename, file, user: who.user, owner: who.ip, bytes: fs.statSync(file).size, duration })
       log(`Received "${filename}" from ${who.ip}`)
       return { ok: true, id }
     } catch (error) {
@@ -187,10 +191,10 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
     }
   }
 
-  // A file this computer sent before, or undefined.
+  // A file this person sent before, or undefined: nobody else can play it.
   function ownUpload(id, who) {
     const entry = uploads.get(String(id))
-    return entry && (entry.owner === who.ip || who.admin) ? entry : undefined
+    return entry && (entry.user === who.user || who.admin) ? entry : undefined
   }
 
   function play(fields, who) {
@@ -201,14 +205,18 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
     return { ok: true, id: item.id }
   }
 
+  function playUpload(entry, who) {
+    uploads.used(entry)
+    const { kind, label, file, url, duration } = entry
+    return play({ kind, label, file, url, duration, origin: 'upload', uploadId: entry.id }, who)
+  }
+
   async function playItem(req, who) {
     const { libraryId, uploadId } = await readJson(req)
     if (uploadId !== undefined) {
       const entry = ownUpload(uploadId, who)
       if (!entry) throw new UserError('This file is no longer on the display computer: send it again.', 404)
-      uploads.used(entry)
-      const { kind, label, file, url, duration } = entry
-      return play({ kind, label, file, url, duration, origin: 'upload', uploadId: entry.id }, who)
+      return playUpload(entry, who)
     }
     const entry = library.get(String(libraryId))
     if (!entry) throw new UserError('This sketch or video no longer exists.', 404)
@@ -217,6 +225,34 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
     return play({
       kind: entry.type, label: entry.label, origin: 'library', libraryId: entry.id, file: entry.file, url: entry.url, duration,
     }, who)
+  }
+
+  // Puts your files in a new order: { ids: [upload ids] }.
+  async function orderUploads(req, who) {
+    const { ids } = await readJson(req)
+    if (!Array.isArray(ids) || ids.length > MAX_LIST || !ids.every((id) => typeof id === 'string')) {
+      throw new UserError('Expected a list of files.')
+    }
+    uploads.reorder(who.user, ids)
+    return { ok: true }
+  }
+
+  // Removes one of your files: { id }. When it plays on the display, your next file
+  // plays instead, or the idle item after your last one.
+  async function removeUpload(req, who) {
+    const { id } = await readJson(req)
+    const entry = ownUpload(id, who)
+    if (!entry) throw new UserError('This file is no longer on the display computer.', 404)
+    const playing = scheduler.current?.uploadId === entry.id
+    if (playing && !who.control && !who.admin) {
+      throw new UserError('It is playing on the display: tick “take control of display” to remove it.', 403)
+    }
+    const next = playing ? uploads.after(entry) : undefined
+    if (next) playUpload(next, who)
+    else if (playing) scheduler.removed(entry.id)
+    uploads.remove(entry)
+    log(`"${entry.label}" removed by ${who.ip}`)
+    return { ok: true }
   }
 
   // Returns true when the request was handled here.
@@ -233,12 +269,12 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
         sendFile(req, res, file)
         return true
       }
-      // Uploaded files are only for the player on this computer and for the computer
-      // that sent them, never for other visitors.
+      // Uploaded files are only for the player on this computer and for the person
+      // who sent them, never for other visitors.
       if (route.startsWith('/media/upload/') && (req.method === 'GET' || req.method === 'HEAD')) {
         const name = route.slice('/media/upload/'.length)
         const entry = /^[a-f0-9]{16}\.[a-z0-9]+$/.test(name) ? uploads.get(name.slice(0, 16)) : undefined
-        if (!entry || !(who.local || entry.owner === who.ip)) throw new UserError('Not found.', 404)
+        if (!entry || !(who.local || entry.user === who.user)) throw new UserError('Not found.', 404)
         sendFile(req, res, entry.file, { cache: 'no-store' })
         return true
       }
@@ -246,10 +282,10 @@ export function createApi({ config, paths, library, uploads, scheduler, probeVid
       if (key === 'GET /api/display') sendJson(res, 200, getState().display)
       else if (key === 'GET /api/library') sendJson(res, 200, library.items)
       else if (key === 'GET /api/state' || key === 'GET /api/health') sendJson(res, 200, getState())
-      else if (key === 'POST /api/upload') {
-        needControl(who)
-        sendJson(res, 200, await upload(req, res, url, who))
-      } else if (key === 'POST /api/play') {
+      else if (key === 'POST /api/upload') sendJson(res, 200, await upload(req, res, url, who))
+      else if (key === 'POST /api/uploads/order') sendJson(res, 200, await orderUploads(req, who))
+      else if (key === 'POST /api/uploads/remove') sendJson(res, 200, await removeUpload(req, who))
+      else if (key === 'POST /api/play') {
         needControl(who)
         sendJson(res, 200, await playItem(req, who))
       } else if (key === 'POST /api/stop') {

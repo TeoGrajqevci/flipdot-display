@@ -42,9 +42,11 @@ export async function api(path, { method = 'POST', body } = {}) {
 }
 
 // Uploads with progress (fetch cannot report it), resolves with the server's answer.
-export function uploadFile(file, { onProgress } = {}) {
+// `signal` cancels it.
+export function uploadFile(file, { onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest()
+    signal?.addEventListener('abort', () => request.abort(), { once: true })
     request.open('POST', `/api/upload?filename=${encodeURIComponent(file.name)}`)
     request.setRequestHeader('Content-Type', 'application/octet-stream')
     for (const [name, value] of Object.entries(headers())) request.setRequestHeader(name, value)

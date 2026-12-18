@@ -47,9 +47,11 @@ export default {
     idle: 'skect/time.js', // plays when nothing was sent, or after Stop (null: blank display)
   },
 
-  // The files sent stay on the disk up to keepMB and keepFiles (the oldest go first).
+  // The files sent stay on the disk for their sender, also after a restart, up to
+  // keepMB and keepFiles for everybody together (those played longest ago go first).
   // Videos converted to dots stay in memory up to cacheMB, to switch between them at
-  // once: about 7 MB per minute of video in 4 × 4.
+  // once (those of the people with the page open first): about 7 MB per minute of
+  // video in 4 × 4.
   uploads: { maxVideoMB: 300, maxSketchKB: 256, keepMB: 3000, keepFiles: 50, cacheMB: 512 },
 
   // Admin options (stop anything, display size and orientation) are
