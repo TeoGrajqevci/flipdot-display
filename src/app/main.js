@@ -270,9 +270,17 @@ function renderSelect() {
   select.value = selected && [...library, ...files].includes(selected) ? selected.id : ''
 }
 
+// Online: the flip-dot itself is plugged into the display computer (at least one of
+// its USB adapters), not just this page connected to the server.
 function renderStatus(connected) {
-  $('status').dataset.online = String(connected)
-  $('status-text').textContent = connected ? 'online' : 'offline'
+  const devices = state?.display?.devices ?? []
+  const plugged = devices.filter((device) => device.connected).length
+  const online = connected && plugged > 0
+  $('status').dataset.online = String(online)
+  $('status-text').textContent = online ? 'online' : 'offline'
+  $('status').title = connected
+    ? `${plugged} of ${devices.length} USB adapters of the flip-dot connected`
+    : 'the display server does not answer'
   // The address of the display computer: the one this page was opened with, if it is
   // an IP address, otherwise the computer's own.
   const host = location.hostname
