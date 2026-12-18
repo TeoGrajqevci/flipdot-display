@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Flip-dot player</title>
+    <style>
+      body { margin: 0; background: #111; color: #aaa; font: 13px system-ui, sans-serif; }
+      #stage { display: inline-block; border: 1px solid #333; }
+      #status { padding: 6px 8px; }
+    </style>
+  </head>
+  <body>
+    <!-- Opened by the display server in a hidden Chrome: it plays the sketches for the panels. -->
+    <div id="stage"></div>
+    <div id="status">Connecting…</div>
+    <script type="module" src="/src/player/main.js"></script>
+  </body>
+</html>

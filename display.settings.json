@@ -1,0 +1,9 @@
+{
+  "layout": 1,
+  "options": {
+    "flipH": true,
+    "flipV": true,
+    "invert": true,
+    "threshold": 128
+  }
+}
