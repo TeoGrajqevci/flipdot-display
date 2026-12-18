@@ -26,7 +26,9 @@ function headers(extra = {}) {
 async function result(response) {
   let body
   try { body = await response.json() } catch { body = {} }
-  if (!response.ok) throw new Error(body.error || `The display computer answered ${response.status}.`)
+  if (!response.ok) {
+    throw Object.assign(new Error(body.error || `The display computer answered ${response.status}.`), { status: response.status })
+  }
   return body
 }
 

@@ -34,7 +34,7 @@ function cleanKey(message) {
   return kind && key ? { kind, key, code, keyCode } : undefined
 }
 
-export function createHub({ httpServer, player, checkPassword, getState, getFrame, log }) {
+export function createHub({ httpServer, player, checkPassword, getState, getFrame, getUploads = () => [], log }) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 })
   const clients = new Set()
   let stateTimer
@@ -125,6 +125,7 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
       }
     })
     sendJson(client, { type: 'welcome', you: { id: client.id, ip, admin: client.admin, local } })
+    sendJson(client, { type: 'uploads', items: getUploads(ip) })
     sendJson(client, { type: 'state', state: getState() })
     const current = frameMessage(getFrame())
     if (current) sendFrame(client, current)
@@ -198,6 +199,11 @@ export function createHub({ httpServer, player, checkPassword, getState, getFram
     // A message for the pages of one computer, such as "your video could not play".
     notify(ip, level, message) {
       for (const client of clients) if (client.ip === ip) sendJson(client, { type: 'notice', level, message })
+    },
+    // The files sent from one computer changed: only its pages list them.
+    sendUploads(ip) {
+      const items = getUploads(ip)
+      for (const client of clients) if (client.ip === ip) sendJson(client, { type: 'uploads', items })
     },
     broadcast(message) {
       const text = JSON.stringify(message)

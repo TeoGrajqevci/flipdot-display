@@ -37,10 +37,26 @@ export function probeVideo(ffprobe, file) {
   })
 }
 
-function lastLine(text) {
+export function lastLine(text) {
   return String(text ?? '').trim().split('\n').filter(Boolean).at(-1)?.slice(0, 200)
 }
 
+// Decodes a file to raw gray frames of the size of the dot grid, on standard output.
+export function decodeArgs({ file, width, height, before = [] }) {
+  const filter = [
+    `fps=${FPS}`,
+    `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=area`,
+    `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+    'format=gray',
+  ].join(',')
+  return [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', ...before,
+    '-i', file, '-an', '-sn', '-dn', '-vf', filter,
+    '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
+  ]
+}
+
+// Decodes while it plays: for videos that are not kept in memory (see cache.js).
 export function createVideoSource({ ffmpeg, file, width, height, startSeconds = 0, loop = false, getThreshold = () => 128, onEnd, onError, log }) {
   const frameBytes = width * height
   const frames = []
@@ -51,19 +67,13 @@ export function createVideoSource({ ffmpeg, file, width, height, startSeconds = 
   let paused = false
   let stderr = ''
 
-  const filter = [
-    `fps=${FPS}`,
-    `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=area`,
-    `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
-    'format=gray',
-  ].join(',')
-  const args = [
-    '-hide_banner', '-loglevel', 'error', '-nostdin',
-    ...(loop ? ['-stream_loop', '-1'] : []),
-    ...(startSeconds > 0.05 ? ['-ss', startSeconds.toFixed(2)] : []),
-    '-i', file, '-an', '-sn', '-dn', '-vf', filter,
-    '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
-  ]
+  const args = decodeArgs({
+    file, width, height,
+    before: [
+      ...(loop ? ['-stream_loop', '-1'] : []),
+      ...(startSeconds > 0.05 ? ['-ss', startSeconds.toFixed(2)] : []),
+    ],
+  })
   const child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
   child.stdout.on('data', (chunk) => {

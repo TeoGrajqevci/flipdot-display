@@ -9,12 +9,14 @@ import path from 'node:path'
 import { config, paths, ROOT, loadSettings, saveSettings, layoutIndex, sizeOf, linkConfig } from './config.js'
 import { findProgram, findChrome } from './tools.js'
 import { createLibrary } from './library.js'
+import { createUploads } from './uploads.js'
 import { createScheduler } from './scheduler.js'
 import { createOutput } from './output.js'
 import { createHub } from './hub.js'
 import { createApi, createStatic, sendJson } from './http.js'
 import { createPlayer } from './player.js'
 import { createVideoSource, probeVideo } from './sources/video.js'
+import { createVideoCache } from './sources/cache.js'
 import { createFlipdotLink, pickSettings } from '../hardware/flipdot-link.js'
 
 const dev = process.argv.includes('--dev') || process.env.NODE_ENV === 'development'
@@ -40,10 +42,6 @@ const size = () => sizeOf(config.layouts[layoutIndex(settings)].panels)
 const ffmpeg = findProgram(['ffmpeg'], config.ffmpegPath)
 const ffprobe = findProgram(['ffprobe'], config.ffprobePath)
 if (!ffmpeg || !ffprobe) log('Videos cannot play: ffmpeg is not installed (macOS: brew install ffmpeg, Linux: sudo apt install ffmpeg).')
-
-// Uploads from a previous run are no longer playing.
-fs.rmSync(paths.uploads, { recursive: true, force: true })
-fs.mkdirSync(paths.uploads, { recursive: true })
 
 // The USB link to the panels.
 let SerialPort
@@ -81,6 +79,28 @@ async function probe(file) {
   const result = await probeVideo(ffprobe, file)
   durations.set(file, { mtimeMs, result })
   return result
+}
+
+// What people sent, and the videos already converted to dots.
+const MB = 1024 * 1024
+const cache = createVideoCache({ ffmpeg, maxBytes: config.uploads.cacheMB * MB, log })
+const uploads = createUploads({
+  folder: paths.uploads,
+  keepBytes: config.uploads.keepMB * MB,
+  keepFiles: config.uploads.keepFiles,
+  isPlaying: (id) => scheduler.current?.uploadId === id,
+  onChange(item) {
+    if (!uploads.get(item.id)) cache.forget(item.file)
+    prepareVideos()
+    hub?.sendUploads(item.owner)
+  },
+  log,
+})
+
+// Converts the videos people sent to the current format, before they are played.
+function prepareVideos() {
+  cache.prepare(uploads.all.filter((item) => item.kind === 'video')
+    .map(({ file, duration, label }) => ({ file, duration, label, ...size() })))
 }
 
 const makeItem = (fields) => ({ playedMs: 0, ...fields })
@@ -125,9 +145,10 @@ function startSource(item, { startMs, loop, onEnd, onError }) {
   if (item.kind === 'video') {
     if (!ffmpeg) throw new Error('Videos cannot play: ffmpeg is not installed on the display computer.')
     const startSeconds = Number.isFinite(item.duration) && item.duration > 0 ? (startMs / 1000) % item.duration : 0
-    return createVideoSource({
-      ffmpeg, file: item.file, width, height, startSeconds, loop: loop || item.idle, onEnd, onError, log,
-      getThreshold: () => options.threshold,
+    const getThreshold = () => options.threshold
+    const video = { file: item.file, duration: item.duration, label: item.label, width, height }
+    return cache.open(video, { startSeconds, getThreshold, onError }) ?? createVideoSource({
+      ffmpeg, file: item.file, width, height, startSeconds, loop: loop || item.idle, onEnd, onError, log, getThreshold,
     })
   }
   // A new URL each time, so an edited sketch is loaded fresh.
@@ -199,6 +220,7 @@ async function onSettings(body, who) {
     connectLink()
     player.reload()
     scheduler.restart()
+    prepareVideos()
     hub.scheduleState()
     return
   }
@@ -214,7 +236,7 @@ async function onSettings(body, who) {
 
 // HTTP server: the API first, then the page (Vite while developing, the build otherwise).
 const api = createApi({
-  config, paths, library, scheduler, probeVideo: probe, checkPassword, getState, makeItem, onSettings, setOptions, log,
+  config, paths, library, uploads, scheduler, probeVideo: probe, checkPassword, getState, makeItem, onSettings, setOptions, log,
   hasControl: (id) => Boolean(hub?.hasControl(id)),
 })
 let pages
@@ -269,6 +291,7 @@ hub = createHub({
   checkPassword,
   getState,
   getFrame: () => output.frame,
+  getUploads: (ip) => uploads.listFor(ip),
   log,
 })
 
@@ -316,6 +339,7 @@ async function shutdown(code = 0) {
   try {
     output.close()
     scheduler.close()
+    cache.close()
     player?.close()
     library.close()
     hub.close()

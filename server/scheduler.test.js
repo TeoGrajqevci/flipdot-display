@@ -40,15 +40,13 @@ test('the idle item plays at first; what is sent replaces it at once', () => {
   assert.deepEqual(started.map((entry) => entry.label), ['Idle', 'A'])
 })
 
-test('a new item replaces the current one right away; the old one is removed and its sender told', () => {
+test('a new item replaces the current one right away and its sender is told', () => {
   const { scheduler, sources, notices } = setup()
-  let removed = 0
-  scheduler.play(video('A', '1', { cleanup: () => removed++ }))
+  scheduler.play(video('A', '1'))
   mock.timers.tick(100)
   scheduler.play(item('B', '2'))
   assert.equal(scheduler.current.label, 'B')
   assert.equal(sources.at(-2).stopped, true)
-  assert.equal(removed, 1)
   assert.deepEqual(notices.map((notice) => notice.ip), ['1'])
 })
 
@@ -75,11 +73,9 @@ test('videos loop and sketches run until something else is sent', () => {
 
 test('optional limits send the display back to the idle item', () => {
   const { scheduler } = setup({ sketchSeconds: 60, videoMaxSeconds: 600 })
-  let removed = 0
-  scheduler.play(item('A', '1', { cleanup: () => removed++ }))
+  scheduler.play(item('A', '1'))
   mock.timers.tick(60000)
   assert.equal(scheduler.current.label, 'Idle')
-  assert.equal(removed, 1)
   scheduler.play(video('B', '1'))
   mock.timers.tick(599000)
   assert.equal(scheduler.current.label, 'B')

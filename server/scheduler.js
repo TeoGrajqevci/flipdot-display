@@ -1,6 +1,6 @@
-// What plays on the display. There is no waiting list: whatever someone sends
-// replaces what is playing, right away, and the replaced item is removed. The page
-// shows who sent what is playing (their IP address).
+// What plays on the display. There is no waiting list: whatever someone plays
+// replaces what is playing, right away. The page shows who sent what is playing
+// (their IP address).
 //
 // Videos loop and sketches keep running until something else is sent (or for
 // videoMaxSeconds / sketchSeconds, when set). When nothing is playing, the idle item
@@ -31,10 +31,6 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
     if (item.idle) return Infinity
     const seconds = item.kind === 'video' ? settings.videoMaxSeconds : settings.sketchSeconds
     return seconds ? seconds * 1000 : Infinity
-  }
-
-  function discard(item) {
-    try { item.cleanup?.() } catch (error) { log(`Could not remove ${item.label}: ${error.message}`) }
   }
 
   function start(item) {
@@ -92,7 +88,6 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
       if (item.idle) idleFailedAt = now()
       else if (item.owner) notify(item.owner, 'error', `"${item.label}" could not play: ${error?.message || 'unknown error'}`)
     }
-    if (!item.idle) discard(item)
     playIdle()
   }
 
@@ -111,7 +106,6 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
       stopCurrent()
       if (replaced && !replaced.idle) {
         log(`"${replaced.label}" replaced by "${item.label}" from ${item.owner}`)
-        discard(replaced)
         if (replaced.owner && replaced.owner !== item.owner) {
           notify(replaced.owner, 'info', `“${replaced.label}” was replaced by something newer.`)
         }
@@ -165,6 +159,8 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
           owner: item.owner ?? null,
           // Set when it comes from the library: pages can play it themselves.
           libraryId: item.libraryId ?? null,
+          // Set when somebody sent it: the pages of its sender can play it themselves.
+          uploadId: item.uploadId ?? null,
           idle: Boolean(item.idle),
           startedAt: current.startedAt,
           playedMs: playedMs(),
@@ -179,9 +175,7 @@ export function createScheduler({ queue: settings, startSource, getIdle, log = (
 
     close() {
       clearTimeout(idleRetryTimer)
-      const playing = current?.item
       stopCurrent()
-      if (playing && !playing.idle) discard(playing)
     },
   }
 }

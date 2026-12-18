@@ -121,8 +121,8 @@ computer's name, such as `http://display-mac.local:5173`.
 
 - With **take control of display** ticked, the screen shows exactly the frames sent
   to the panels, and what you drop or choose plays on the display.
-- **What is sent replaces what is playing**, right away. There is no waiting list:
-  the replaced item is removed, and its sender sees a message on their page.
+- **What is sent replaces what is playing**, right away. There is no waiting list.
+  The sender of the replaced item sees a message on their page.
 - Videos loop and sketches run until somebody sends something else (limits can be
   set with `sketchSeconds` and `videoMaxSeconds` in [display.config.js](display.config.js)).
 - Before anything is sent, the **Time** sketch plays (see `queue.idle`).
@@ -131,7 +131,8 @@ computer's name, such as `http://display-mac.local:5173`.
   `invert`) and the display size (`layout`) are set there too, by hand.
 - Sketches and videos in [src/skect/](src/skect/) and [video/](video/) appear in the
   list of every page; saved changes show up without restarting.
-- Uploaded files are deleted once they have been replaced or stopped.
+- Uploaded files stay in the list of the computer that sent them, to switch between
+  them at once, until the server restarts (see `uploads` in display.config.js).
 - Do not run the old ECAL server at the same time: only one program can use the USB
   adapters.
 

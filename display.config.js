@@ -39,7 +39,7 @@ export default {
   // To turn the picture (flip left–right, upside down) or invert it, use the
   // Display admin options on the page; they are saved in display.settings.json.
 
-  // Whatever someone sends replaces what is playing (and the replaced file is removed).
+  // Whatever someone sends replaces what is playing. Its sender can switch back to it.
   // Videos loop and sketches run until something else is sent.
   queue: {
     sketchSeconds: null, // stop a sketch after this many seconds (null: never)
@@ -47,7 +47,10 @@ export default {
     idle: 'skect/time.js', // plays when nothing was sent, or after Stop (null: blank display)
   },
 
-  uploads: { maxVideoMB: 300, maxSketchKB: 256 },
+  // The files sent stay on the disk up to keepMB and keepFiles (the oldest go first).
+  // Videos converted to dots stay in memory up to cacheMB, to switch between them at
+  // once: about 7 MB per minute of video in 4 × 4.
+  uploads: { maxVideoMB: 300, maxSketchKB: 256, keepMB: 3000, keepFiles: 50, cacheMB: 512 },
 
   // Admin options (stop anything, display size and orientation) are
   // open on the display computer itself. To use them from another computer, set a

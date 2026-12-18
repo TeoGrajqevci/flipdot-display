@@ -10,7 +10,7 @@
       <section id="screen" aria-label="Display">
         <!-- Keeps the room of the tallest format, so a new format changes only the dots. -->
         <div id="screen-frame">
-          <div id="live-stage" aria-label="Picture of the display. Drop a video or a p5 sketch here.">
+          <div id="live-stage" aria-label="Picture of the display. Drop videos or p5 sketches here.">
             <div id="drop-overlay" hidden>drop to play</div>
           </div>
           <button id="play-pause" type="button" aria-label="Pause" aria-pressed="false">
@@ -29,7 +29,7 @@
           <p>connected to :<span id="server-address"></span></p>
           <p>drag and drop your files or choose from the list below</p>
           <select id="library-select" aria-label="Choose a sketch or a video"></select>
-          <input id="file-input" type="file" accept="video/*,.mp4,.webm,.ogv,.m4v,.mov,.js,text/javascript" hidden />
+          <input id="file-input" type="file" multiple accept="video/*,.mp4,.webm,.ogv,.m4v,.mov,.js,text/javascript" hidden />
           <p id="message" role="status"></p>
         </div>
 

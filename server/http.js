@@ -110,7 +110,7 @@ export function cleanFilename(name) {
   return base.slice(0, 80) || 'file'
 }
 
-export function createApi({ config, paths, library, scheduler, probeVideo, checkPassword, getState, makeItem, onSettings, setOptions, hasControl, log }) {
+export function createApi({ config, paths, library, uploads, scheduler, probeVideo, checkPassword, getState, makeItem, onSettings, setOptions, hasControl, log }) {
   const uploading = new Map()
 
   function requester(req) {
@@ -129,6 +129,7 @@ export function createApi({ config, paths, library, scheduler, probeVideo, check
     if (!who.control) throw new UserError('Tick “take control of display” first.', 403)
   }
 
+  // Receives a file and keeps it; POST /api/play then plays it.
   async function upload(req, res, url, who) {
     if (req.headers['content-type'] !== 'application/octet-stream') throw new UserError('Expected a file.', 415)
     const filename = cleanFilename(url.searchParams.get('filename'))
@@ -160,7 +161,6 @@ export function createApi({ config, paths, library, scheduler, probeVideo, check
       else uploading.delete(who.ip)
     }
 
-    const remove = () => fs.rmSync(file, { force: true })
     try {
       let duration
       if (kind === 'video') {
@@ -178,34 +178,45 @@ export function createApi({ config, paths, library, scheduler, probeVideo, check
           throw new UserError('This sketch needs a setup() or draw() function.')
         }
       }
-      const item = makeItem({
-        id, kind, label: filename, origin: 'upload', owner: who.ip, file, duration,
-        url: kind === 'sketch' ? `/media/upload/${id}${extension}` : undefined,
-        cleanup: remove,
-      })
-      scheduler.play(item)
-      // Something new plays: the display is no longer paused.
-      setOptions({ paused: false }, who)
+      uploads.add({ id, kind, label: filename, file, owner: who.ip, bytes: fs.statSync(file).size, duration })
+      log(`Received "${filename}" from ${who.ip}`)
       return { ok: true, id }
     } catch (error) {
-      remove()
+      fs.rmSync(file, { force: true })
       throw error instanceof UserError ? error : new UserError(error.message)
     }
   }
 
-  async function playLibrary(req, who) {
-    const { libraryId } = await readJson(req)
+  // A file this computer sent before, or undefined.
+  function ownUpload(id, who) {
+    const entry = uploads.get(String(id))
+    return entry && (entry.owner === who.ip || who.admin) ? entry : undefined
+  }
+
+  function play(fields, who) {
+    const item = makeItem({ id: crypto.randomBytes(8).toString('hex'), owner: who.ip, ...fields })
+    scheduler.play(item)
+    // Something new plays: the display is no longer paused.
+    setOptions({ paused: false }, who)
+    return { ok: true, id: item.id }
+  }
+
+  async function playItem(req, who) {
+    const { libraryId, uploadId } = await readJson(req)
+    if (uploadId !== undefined) {
+      const entry = ownUpload(uploadId, who)
+      if (!entry) throw new UserError('This file is no longer on the display computer: send it again.', 404)
+      uploads.used(entry)
+      const { kind, label, file, url, duration } = entry
+      return play({ kind, label, file, url, duration, origin: 'upload', uploadId: entry.id }, who)
+    }
     const entry = library.get(String(libraryId))
     if (!entry) throw new UserError('This sketch or video no longer exists.', 404)
     let duration
     if (entry.type === 'video') ({ duration } = await probeVideo(entry.file))
-    const item = makeItem({
-      id: crypto.randomBytes(8).toString('hex'), kind: entry.type, label: entry.label, origin: 'library',
-      libraryId: entry.id, owner: who.ip, file: entry.file, url: entry.url, duration,
-    })
-    scheduler.play(item)
-    setOptions({ paused: false }, who)
-    return { ok: true, id: item.id }
+    return play({
+      kind: entry.type, label: entry.label, origin: 'library', libraryId: entry.id, file: entry.file, url: entry.url, duration,
+    }, who)
   }
 
   // Returns true when the request was handled here.
@@ -222,11 +233,13 @@ export function createApi({ config, paths, library, scheduler, probeVideo, check
         sendFile(req, res, file)
         return true
       }
-      // Uploaded files are only for the player on this computer, never for other visitors.
+      // Uploaded files are only for the player on this computer and for the computer
+      // that sent them, never for other visitors.
       if (route.startsWith('/media/upload/') && (req.method === 'GET' || req.method === 'HEAD')) {
         const name = route.slice('/media/upload/'.length)
-        if (!who.local || !/^[a-f0-9]{16}\.[a-z0-9]+$/.test(name)) throw new UserError('Not found.', 404)
-        sendFile(req, res, path.join(paths.uploads, name), { cache: 'no-store' })
+        const entry = /^[a-f0-9]{16}\.[a-z0-9]+$/.test(name) ? uploads.get(name.slice(0, 16)) : undefined
+        if (!entry || !(who.local || entry.owner === who.ip)) throw new UserError('Not found.', 404)
+        sendFile(req, res, entry.file, { cache: 'no-store' })
         return true
       }
       const key = `${req.method} ${route}`
@@ -238,7 +251,7 @@ export function createApi({ config, paths, library, scheduler, probeVideo, check
         sendJson(res, 200, await upload(req, res, url, who))
       } else if (key === 'POST /api/play') {
         needControl(who)
-        sendJson(res, 200, await playLibrary(req, who))
+        sendJson(res, 200, await playItem(req, who))
       } else if (key === 'POST /api/stop') {
         await readJson(req)
         if (!who.admin) needControl(who)

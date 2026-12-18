@@ -4,8 +4,10 @@
 //   threshold, pause) change only that. Without a file of yours, the screen shows
 //   the display, live.
 // - ticked: the screen shows the display, live. What you drop or choose is sent to it,
-//   and the options change it. Ticking it sends the file and the options you were
+//   and the options change it. Ticking it sends your files and the options you were
 //   trying. If somebody else ticks it, you lose control.
+// You can drop several files: the first one plays and the others are sent meanwhile.
+// The display computer keeps them, so choosing another one in the list is instant.
 import './style.css'
 import { DOT_COLUMNS, DOT_ROWS, DISPLAY_OFFLINE, DISPLAY_LAYOUTS, DISPLAY_LAYOUT, setDotGrid } from '../engine/display-config.js'
 import { sources as initialLibrary } from '../engine/source-catalog.js'
@@ -29,9 +31,14 @@ const PIXELS_PER_DOT = 10
 let state
 let you = {}
 let library = initialLibrary
-const files = [] // Files dropped or chosen on this page.
-let selected // The entry chosen last: a library item or one of `files`.
-let sending = false
+// Files dropped or chosen on this page. `uploadId` is set once the display computer
+// has the file.
+const files = []
+// Every file this computer sent, as listed by the display computer, and those that are
+// not in `files` (the page was reloaded, or another tab sent them).
+let uploads = []
+let sentBefore = []
+let selected // The entry chosen last: a library item, or one of `files` or `sentBefore`.
 let link
 // Granted by the display server (the checkbox is ticked before the answer comes).
 let controlling = false
@@ -112,8 +119,6 @@ const showingLocal = () => Boolean(local.source) && (!controlling || local.mirro
 const effectOn = () => $('opt-effect').checked
 // The invert the screen shows: yours, or the display's when you have control.
 const viewInvert = () => Boolean(currentOptions().invert)
-// Files you sent, by the id the display gave them: they can be replayed here.
-const sentFiles = new Map()
 
 function closeLocal() {
   const request = ++local.version
@@ -189,51 +194,126 @@ requestAnimationFrame(localLoop)
 
 // --- Sending ------------------------------------------------------------------------------
 
-async function send(entry) {
-  if (sending) return
-  sending = true
+// What should play on the display: the choice made last. Choosing quickly only plays
+// the last one.
+let wanted
+let asking = false
+const uploadQueue = []
+let uploading = false
+
+async function playOnDisplay(entry) {
+  wanted = entry
+  if (entry.file && !entry.uploadId) {
+    enqueue(entry, { first: true })
+    return
+  }
+  if (asking) return
+  asking = true
   try {
-    if (entry.file) {
-      showMessage(`sending ${entry.label}… 0%`, { keep: true })
-      const result = await uploadFile(entry.file, {
-        onProgress: (progress) => showMessage(`sending ${entry.label}… ${Math.round(progress * 100)}%`, { keep: true }),
-      })
-      if (result?.id) sentFiles.set(result.id, entry)
-      syncMirror()
-    } else {
-      showMessage(`sending ${entry.label}…`, { keep: true })
-      await api('/api/play', { body: { libraryId: entry.id } })
+    let asked
+    while (wanted && wanted !== asked && (wanted.uploadId || !wanted.file)) {
+      asked = wanted
+      const { uploadId, id } = asked
+      try {
+        await api('/api/play', { body: uploadId ? { uploadId } : { libraryId: id } })
+        if (wanted === asked) showMessage(`${asked.label} is on the display`)
+      } catch (error) {
+        // The display computer no longer has this file: send it again.
+        if (error.status === 404 && asked.file && asked.uploadId === uploadId) {
+          asked.uploadId = undefined
+          enqueue(asked, { first: true })
+        } else {
+          showMessage(error.message)
+        }
+      }
     }
-    showMessage(`${entry.label} is on the display`)
-  } catch (error) {
-    showMessage(error.message)
   } finally {
-    sending = false
+    asking = false
   }
 }
 
-// A file or a library item was chosen: send it, or play it here.
+function enqueue(entry, { first = false } = {}) {
+  if (entry.uploadId || entry.uploading) return
+  const index = uploadQueue.indexOf(entry)
+  if (index >= 0) {
+    if (!first) return
+    uploadQueue.splice(index, 1)
+  }
+  if (first) uploadQueue.unshift(entry)
+  else uploadQueue.push(entry)
+  void sendFiles()
+}
+
+// Sends the files one after the other. What plays meanwhile does not change, except
+// when the file chosen last has arrived.
+async function sendFiles() {
+  if (uploading) return
+  uploading = true
+  while (controlling && uploadQueue.length) {
+    const entry = uploadQueue.shift()
+    const progress = (value) => {
+      const others = uploadQueue.length ? ` (${uploadQueue.length} more)` : ''
+      showMessage(`sending ${entry.label}… ${Math.round(value * 100)}%${others}`, { keep: true })
+    }
+    entry.uploading = true
+    try {
+      progress(0)
+      const { id } = await uploadFile(entry.file, { onProgress: progress })
+      entry.uploadId = id
+      linkUploads()
+      showMessage(`${entry.label} is ready`)
+    } catch (error) {
+      if (wanted === entry) wanted = undefined
+      showMessage(`${entry.label}: ${error.message}`)
+    } finally {
+      entry.uploading = false
+    }
+    if (controlling && entry === wanted && entry.uploadId) void playOnDisplay(entry)
+  }
+  uploading = false
+}
+
+// Matches the files of this page with those the display computer has, so a file is
+// not sent or listed twice.
+function linkUploads() {
+  const taken = new Set(files.map((entry) => entry.uploadId).filter(Boolean))
+  for (const entry of files) {
+    // Only videos: an edited sketch can have the same name and size.
+    if (entry.uploadId || entry.type !== 'video') continue
+    const same = uploads.find((item) => !taken.has(item.id) && item.label === entry.label && item.bytes === entry.file.size)
+    if (!same) continue
+    entry.uploadId = same.id
+    taken.add(same.id)
+  }
+  sentBefore = uploads.filter((item) => !taken.has(item.id))
+    .map((item) => sentBefore.find((entry) => entry.uploadId === item.id)
+      ?? { id: `upload/${item.id}`, uploadId: item.id, type: item.type, label: item.label, url: item.url })
+  renderSelect()
+}
+
+// A file or a library item was chosen: play it on the display, or here.
 function choose(entry) {
   selected = entry
   renderSelect()
   void unlockSound()
   if (controlling) {
     closeLocal()
-    void send(entry)
+    void playOnDisplay(entry)
   } else {
     openLocal(entry)
   }
 }
 
 function addFiles(list) {
-  const file = [...list].find(isPlayable)
-  if (!file) {
-    showMessage('Choose a video (MP4, WebM, MOV…) or a p5 sketch (.js).')
+  const playable = [...list].filter(isPlayable)
+  if (!playable.length) {
+    showMessage('Choose videos (MP4, WebM, MOV…) or p5 sketches (.js).')
     return
   }
-  let entry = files.find((item) => item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified)
-  if (!entry) {
-    entry = {
+  const entries = playable.map((file) => {
+    const known = files.find((item) => item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified)
+    if (known) return known
+    const entry = {
       id: `file/${files.length + 1}`,
       type: /\.js$/i.test(file.name) ? 'sketch' : 'video',
       label: file.name,
@@ -241,8 +321,12 @@ function addFiles(list) {
       file,
     }
     files.push(entry)
-  }
-  choose(entry)
+    return entry
+  })
+  linkUploads()
+  // The first one plays, the others are sent meanwhile.
+  choose(entries[0])
+  if (controlling) for (const entry of entries) enqueue(entry)
 }
 
 // --- Rendering -------------------------------------------------------------------------------
@@ -257,7 +341,7 @@ function renderSelect() {
   const groups = [
     ['sketches', library.filter((item) => item.type === 'sketch')],
     ['videos', library.filter((item) => item.type === 'video')],
-    ['your files', files],
+    ['your files', [...files, ...sentBefore]],
   ]
   for (const [label, items] of groups) {
     if (!items.length) continue
@@ -267,7 +351,7 @@ function renderSelect() {
     select.append(group)
   }
   select.append(new Option('upload a file…', CHOOSE_FILE))
-  select.value = selected && [...library, ...files].includes(selected) ? selected.id : ''
+  select.value = selected && [...library, ...files, ...sentBefore].includes(selected) ? selected.id : ''
 }
 
 // Online: the flip-dot itself is plugged into the display computer (at least one of
@@ -365,7 +449,7 @@ function syncMirror() {
   const wanted = reason && (!local.requested || local.mirror)
   const now = state?.now
   const entry = !wanted || !now ? undefined
-    : now.libraryId ? library.find((item) => item.id === now.libraryId) : sentFiles.get(now.id)
+    : now.libraryId ? library.find((item) => item.id === now.libraryId) : [...files, ...sentBefore].find((item) => item.uploadId && item.uploadId === now.uploadId)
   if (!entry) {
     if (local.mirror) {
       closeLocal()
@@ -458,9 +542,12 @@ function onControl({ yours, by }) {
     localLayout = undefined
     const { flipH, flipV, invert, threshold } = localOptions
     setOptions({ flipH, flipV, invert, threshold })
-    if (local.requested && !local.mirror) void send(local.requested)
+    if (local.requested && !local.mirror) void playOnDisplay(local.requested)
+    for (const entry of files) enqueue(entry)
     closeLocal()
   } else if (!controlling && had) {
+    wanted = undefined
+    uploadQueue.length = 0
     // Keep the display's options as yours, so nothing jumps.
     if (state?.options) {
       const { flipH, flipV, invert, threshold } = state.options
@@ -512,13 +599,22 @@ link = createServerLink({
     if (!previewPaused || controlling) lastFrame = packed
     showLive()
   },
+  onUploads({ items }) {
+    uploads = items
+    // Removed there (too many files, or the server started again).
+    for (const entry of files) {
+      if (entry.uploadId && !uploads.some((item) => item.id === entry.uploadId)) entry.uploadId = undefined
+    }
+    linkUploads()
+    syncMirror()
+  },
   onNotice: ({ message }) => showMessage(message),
   onLibrary({ items, changed }) {
     library = items
-    if (selected && !selected.file) selected = library.find((item) => item.id === selected.id)
+    if (selected && !selected.file && !selected.uploadId) selected = library.find((item) => item.id === selected.id)
     renderSelect()
     // The library file playing here was edited: load it again.
-    if (local.entry && !local.mirror && !local.entry.file && (!changed || changed === local.entry.id) && selected) openLocal(selected)
+    if (local.entry && !local.mirror && !local.entry.file && !local.entry.uploadId && (!changed || changed === local.entry.id) && selected) openLocal(selected)
     syncMirror()
   },
   onConnection: (connected) => renderStatus(connected),
@@ -537,7 +633,7 @@ on('library-select', 'change', () => {
     $('file-input').click()
     return
   }
-  const entry = [...library, ...files].find((item) => item.id === value)
+  const entry = [...library, ...files, ...sentBefore].find((item) => item.id === value)
   if (entry) choose(entry)
 })
 on('file-input', 'change', () => {

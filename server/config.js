@@ -17,7 +17,9 @@ const defaults = {
     // What plays when nothing was sent: a library id such as 'skect/time.js', or null for a blank display.
     idle: 'skect/time.js',
   },
-  uploads: { maxVideoMB: 300, maxSketchKB: 256 },
+  // keepMB, keepFiles: how much of what people sent stays on the disk, to switch back to
+  // it. cacheMB: memory for converted videos (about 7 MB per minute in 112 × 42).
+  uploads: { maxVideoMB: 300, maxSketchKB: 256, keepMB: 3000, keepFiles: 50, cacheMB: 512 },
   player: {
     // Chrome or Chromium runs the p5 sketches. Found automatically when null.
     chromePath: null,

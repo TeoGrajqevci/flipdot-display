@@ -2,7 +2,7 @@
 // messages. Reconnects by itself (Wi-Fi drops, server restarts).
 const PREVIEW_FRAME = 2
 
-export function createServerLink({ getHello, onWelcome, onState, onFrame, onNotice, onLibrary, onControl, onConnection }) {
+export function createServerLink({ getHello, onWelcome, onState, onFrame, onNotice, onLibrary, onUploads, onControl, onConnection }) {
   let socket
   let retry = 1000
   let timer
@@ -30,6 +30,7 @@ export function createServerLink({ getHello, onWelcome, onState, onFrame, onNoti
       else if (message.type === 'welcome' || message.type === 'admin') onWelcome(message)
       else if (message.type === 'notice') onNotice(message)
       else if (message.type === 'library') onLibrary(message)
+      else if (message.type === 'uploads') onUploads?.(message)
       else if (message.type === 'control') onControl?.(message)
     })
     ws.addEventListener('close', () => {
